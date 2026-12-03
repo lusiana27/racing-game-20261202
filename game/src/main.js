@@ -1,85 +1,89 @@
-// Sunset Coast Grand Prix — boot and the one loop. Input is read every frame,
-// the race advances in fixed 1/60 s steps, and the renderer paints what is
-// there. The game moves between title, countdown, race and finish screens.
-//
-// ?seed=N fixes the grid and the race. ?shot=start|race|corner|finish (with
-// &seed=N) stages that scene instead of running the loop, paints it twice and
-// sets window.__shotReady for a screenshot.
-import { STEP } from './config.js';
-import { createRace, stepRace, PHASE_COUNTDOWN, PHASE_FINISHED, PHASE_RACE } from './race.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, ACTION_RESTART, createInput } from './input.js';
-import { createRenderer } from './render.js';
+// Neon Night GP — entry point. Boots the race, runs the fixed-step loop, follows
+// the player car with the camera, and stages the screenshot scenes when the page
+// is opened with ?shot=cover|drift|grid|finish (each with an optional ?seed=).
+// The game is a complete night street race: 10 cars, 3 laps, drifting, a live
+// position tower, minimap, speedometer and lap timer, playable with keyboard.
+import { VIEW_W, VIEW_H, STEP } from './config.js';
+import { RaceWorld, PHASE_COUNTDOWN } from './world.js';
+import { renderFrame, makeCamera, followCamera } from './render.js';
 import { stageShot } from './shots.js';
-
-/** The longest frame the loop catches up on; a longer stall is dropped. */
-const MAX_FRAME = 0.25;
-
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+import { KeyboardInput } from './input.js';
 
 const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
 const status = document.getElementById('status');
-let race = createRace(seed);
-const renderer = createRenderer(canvas);
 
-function runShot(name) {
-  const screen = stageShot(name, race);
-  let painted = 0;
-  function paint() {
-    renderer.draw(race, screen);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
+function fitCanvas() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(VIEW_W * dpr);
+  canvas.height = Math.round(VIEW_H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fitCanvas();
+window.addEventListener('resize', fitCanvas);
+
+const params = new URLSearchParams(window.location.search);
+const shotName = params.get('shot');
+const seed = Number(params.get('seed') || 7);
+const world = new RaceWorld(seed);
+const camera = makeCamera(world.player.x, world.player.y, 0.95);
+
+let shotCamera = null;
+let shotOpts = {};
+if (shotName) {
+  const staged = stageShot(shotName, world);
+  shotCamera = staged.camera;
+  shotOpts = { showFinish: !!staged.showFinish, hideCountdown: !!staged.hideCountdown };
 }
 
-function runGame() {
-  const input = createInput(canvas);
-  let screen = 'title';
-  let accumulator = 0;
-  let last = performance.now();
+const input = new KeyboardInput();
+let paused = false;
+input.onRestart = () => {
+  world.reset();
+  shotCamera = null;
+};
+input.onPause = () => {
+  paused = !paused;
+};
 
-  function announce(message) {
-    status.textContent = message;
-  }
+let accumulator = 0;
+let last = performance.now();
+let lastAnnounced = '';
 
-  function startRace() {
-    race = createRace(seed);
-    accumulator = 0;
-    screen = 'play';
-    announce('Racing. 3 laps, 8 cars.');
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    const actions = input.takeActions();
-    if (actions & ACTION_RESTART && screen !== 'title') startRace();
-    else if (actions & ACTION_CONFIRM && (screen === 'title' || race.phase === PHASE_FINISHED)) startRace();
-    else if (actions & ACTION_PAUSE && screen === 'play') screen = 'paused';
-    else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === 'paused') screen = 'play';
-    if (screen === 'play') {
-      while (accumulator >= STEP) {
-        stepRace(race, input.drive(), STEP);
-        accumulator -= STEP;
-      }
-    } else {
-      accumulator = 0;
+/** One frame: step the race at fixed steps, then draw. */
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (!paused) {
+    accumulator += dt;
+    while (accumulator >= STEP) {
+      accumulator -= STEP;
+      if (!shotName) world.step(input.read());
     }
-    renderer.draw(race, screen);
   }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === 'play' && race.phase === PHASE_RACE) screen = 'paused';
-  });
-
-  announce('Sunset Coast Grand Prix. Press Space or click to start.');
+  if (shotCamera) {
+    camera.x = shotCamera.x;
+    camera.y = shotCamera.y;
+    camera.zoom = shotCamera.zoom;
+  } else {
+    followCamera(camera, world.player, dt);
+  }
+  renderFrame(ctx, world, camera, shotOpts);
+  const standing = world.standings().indexOf(world.player) + 1;
+  const line = `Lap ${Math.min(world.player.lap, 3)} of 3, position ${standing} of 10, ${Math.round(Math.abs(world.player.speed) * 0.55)} km/h, ${world.clockText()}`;
+  if (line !== lastAnnounced) {
+    status.textContent = line;
+    lastAnnounced = line;
+  }
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+// The screenshot scenes are staged synchronously above, so the first frame is
+// already the shot; the loop keeps the page alive for interactive play.
+renderFrame(ctx, world, shotCamera || camera, shotOpts);
+requestAnimationFrame(frame);
+
+// Announce the title screen for screen readers until the lights go out.
+if (world.phase === PHASE_COUNTDOWN) {
+  status.textContent = 'Neon Night GP. Ten cars, three laps on a wet night street circuit. Arrow keys or WASD to drive.';
+}

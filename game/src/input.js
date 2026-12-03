@@ -1,36 +1,36 @@
-// Keyboard and mouse input: arrows/WASD to drive, Space/click to confirm,
-// P to pause, R to restart. Direction is read every frame; actions are queued.
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_RESTART = 4;
+// Keyboard (and touch) input for Neon Night GP: arrows or WASD to steer and drive,
+// Space to brake, R to restart the race, P to pause.
+export class KeyboardInput {
+  constructor() {
+    this.keys = new Set();
+    this.onRestart = null;
+    this.onPause = null;
+    window.addEventListener('keydown', (event) => {
+      if (event.repeat) return;
+      this.keys.add(event.code);
+      if (event.code === 'KeyR' && this.onRestart) this.onRestart();
+      if (event.code === 'KeyP' && this.onPause) this.onPause();
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(event.code)) {
+        event.preventDefault();
+      }
+    });
+    window.addEventListener('keyup', (event) => {
+      this.keys.delete(event.code);
+    });
+    window.addEventListener('blur', () => this.keys.clear());
+  }
 
-export function createInput(canvas) {
-  const keys = new Set();
-  let actions = 0;
-  const down = (e) => {
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
-    keys.add(e.key.toLowerCase());
-    if (e.key === ' ' || e.key === 'Enter') actions |= ACTION_CONFIRM;
-    if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') actions |= ACTION_PAUSE;
-    if (e.key === 'r' || e.key === 'R') actions |= ACTION_RESTART;
-  };
-  const up = (e) => keys.delete(e.key.toLowerCase());
-  window.addEventListener('keydown', down);
-  window.addEventListener('keyup', up);
-  canvas.addEventListener('pointerdown', () => { actions |= ACTION_CONFIRM; });
-
-  return {
-    /** Current driving input: throttle, brake and steer (-1..1). */
-    drive() {
-      const throttle = keys.has('arrowup') || keys.has('w');
-      const brake = keys.has('arrowdown') || keys.has('s');
-      const steer = (keys.has('arrowleft') || keys.has('a') ? -1 : 0) + (keys.has('arrowright') || keys.has('d') ? 1 : 0);
-      return { throttle, brake, steer };
-    },
-    takeActions() {
-      const a = actions;
-      actions = 0;
-      return a;
-    },
-  };
+  /** The drive input for this frame: {steer, throttle, brake}. */
+  read() {
+    const left = this.keys.has('ArrowLeft') || this.keys.has('KeyA');
+    const right = this.keys.has('ArrowRight') || this.keys.has('KeyD');
+    const up = this.keys.has('ArrowUp') || this.keys.has('KeyW');
+    const down = this.keys.has('ArrowDown') || this.keys.has('KeyS');
+    const brake = this.keys.has('Space') || down;
+    return {
+      steer: (right ? 1 : 0) - (left ? 1 : 0),
+      throttle: up ? 1 : 0,
+      brake,
+    };
+  }
 }
